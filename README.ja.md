@@ -24,7 +24,7 @@ Gotepad は、囲碁の棋譜作成、対局検討、棋譜整理を目的とし
 
 本プロジェクトは現在も開発中です。
 
-操作方法については、[Gotepad ユーザーマニュアル](docs/user_manual.ja.md)を参照してください。
+操作方法については、[Gotepad ユーザーマニュアル](docs/user_manual_ai_gen.ja.md)を参照してください。
 
 ## リリース版の入手
 

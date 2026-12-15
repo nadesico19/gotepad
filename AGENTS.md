@@ -35,7 +35,7 @@
 ## 文档规范
 
 - 编写 markdown 时，文字段落内不要自行计算行字符数并加入换行符，这种换行符会影响排版，应保持一个段落在同一行。
-- user_manual.md 文档需要随着项目的开发进展，自动增加、调整内容；其余 markdown 文件除非我有明确指示，否则不要修改；user_manual.md 文档不要写入开发人员关心的话题，比如安卓版的构建细节等，只记录用户在使用软件上的指南和注意事项。
+- 修改程序时，随功能变化自动维护 AI 生成版用户手册 `docs/user_manual_ai_gen.md` 及其多语言版（`docs/user_manual_ai_gen.en.md`、`docs/user_manual_ai_gen.ja.md`、`docs/user_manual_ai_gen.ko.md`）。手册只记录用户操作指南和注意事项，不写入安卓版构建细节等开发话题。除非我明确指示，不要修改人工编写的 `docs/user_manual.md` 及其多语言版，也不要修改其余 Markdown 文件。
 
 ## 支持更新的版本号和 tag 设计
 

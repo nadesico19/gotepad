@@ -6,7 +6,7 @@ Gotepad is a cross-platform client for recording Go games, reviewing positions, 
 
 The project is still under development.
 
-For usage instructions, see the [Gotepad User Manual](docs/user_manual.en.md).
+For usage instructions, see the [Gotepad User Manual](docs/user_manual_ai_gen.en.md).
 
 ## Getting a release
 

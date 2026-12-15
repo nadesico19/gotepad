@@ -6,7 +6,7 @@ Gotepad 是一个面向围棋记谱、棋局检讨和棋谱整理的跨平台客
 
 项目目前仍处于开发阶段。
 
-使用方法请参阅 [Gotepad 用户手册](docs/user_manual.md)。
+使用方法请参阅 [Gotepad 用户手册](docs/user_manual_ai_gen.md)。
 
 ## 获取发行版
 
