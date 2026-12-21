@@ -22,6 +22,7 @@
 !/third_party/lunasvg/gotepad_info.txt
 /third_party/katago/**
 !/third_party/katago/gotepad_info.txt
-!/third_party/katago/android.patch
-!/third_party/katago/ios.patch
+!/third_party/katago/android-1.17.1.patch
+!/third_party/katago/ios-1.17.1.patch
+!/third_party/katago/ios-1.19.0.patch
 /third_party/opencv/

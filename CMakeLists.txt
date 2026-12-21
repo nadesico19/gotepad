@@ -250,9 +250,14 @@ option(BUILD_EMBEDDED_KATAGO
        "Build the embedded KataGo GDExtension" ${ANDROID})
 option(BUILD_ANDROID_KATAGO_OPENCL
        "Build the isolated Android KataGo OpenCL backend" ${ANDROID})
+if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(KATAGO_DEFAULT_SOURCE "KataGo-ios-1.19.0")
+else ()
+  set(KATAGO_DEFAULT_SOURCE "KataGo-1.17.1")
+endif ()
 set(KATAGO_SOURCE_DIR
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/katago/source/KataGo-1.17.1"
-    CACHE PATH "Root of the KataGo 1.17.1 source archive")
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/katago/source/${KATAGO_DEFAULT_SOURCE}"
+    CACHE PATH "Root of the patched KataGo source archive")
 set(KATAGO_EIGEN_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/katago/source/eigen-3.4.0"
     CACHE PATH "Root of the Eigen 3.4.0 source archive")
@@ -270,9 +275,9 @@ if (BUILD_EMBEDDED_KATAGO)
     message(FATAL_ERROR
         "KataGo source is missing. Follow third_party/katago/gotepad_info.txt")
   endif ()
-  set(KATAGO_PLATFORM_PATCH "ios.patch")
+  set(KATAGO_PLATFORM_PATCH "ios-1.19.0.patch")
   if (ANDROID)
-    set(KATAGO_PLATFORM_PATCH "android.patch")
+    set(KATAGO_PLATFORM_PATCH "android-1.17.1.patch")
   endif ()
   if (NOT EXISTS "${KATAGO_CPP_DIR}/main.h" OR
       NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/katago/${KATAGO_PLATFORM_PATCH}")
@@ -391,17 +396,17 @@ if (BUILD_EMBEDDED_KATAGO)
         NOT KATAGO_OPENCL_BACKEND MATCHES "O3_WRITE_BUFFER" OR
         NOT KATAGO_OPENCL_BACKEND MATCHES "O3NbtProjectionResidualV4")
       message(FATAL_ERROR
-          "KataGo OpenCL source needs third_party/katago/android.patch")
+          "KataGo OpenCL source needs third_party/katago/android-1.17.1.patch")
     endif ()
     file(READ "${KATAGO_CPP_DIR}/neuralnet/nneval.cpp" KATAGO_O3_NNEVAL)
     file(READ "${KATAGO_CPP_DIR}/neuralnet/nneval.h" KATAGO_O3_NNEVAL_HEADER)
     if (NOT KATAGO_O3_NNEVAL MATCHES "diagnosticWaitStart" OR
         NOT KATAGO_O3_NNEVAL_HEADER MATCHES "diagnosticQueued")
-      message(FATAL_ERROR "KataGo evaluator needs the updated android.patch")
+      message(FATAL_ERROR "KataGo evaluator needs the updated android-1.17.1.patch")
     endif ()
     file(READ "${KATAGO_CPP_DIR}/command/analysis.cpp" KATAGO_O3_ANALYSIS)
     if (NOT KATAGO_O3_ANALYSIS MATCHES "validate_o3_nn")
-      message(FATAL_ERROR "KataGo analysis needs the updated android.patch")
+      message(FATAL_ERROR "KataGo analysis needs the updated android-1.17.1.patch")
     endif ()
     if (NOT EXISTS "${KATAGO_OPENCL_HEADERS_DIR}/CL/cl.h")
       message(FATAL_ERROR

@@ -16,7 +16,8 @@ inline double warm_up_metal_search(NNEvaluator* nn_eval) {
   const auto started = std::chrono::steady_clock::now();
   Board board(nn_eval->getNNXLen(), nn_eval->getNNYLen());
   BoardHistory history(board, P_BLACK, Rules::getTrompTaylorish(), 0,
-                       nn_eval->modelPreferPassAliveUnderSuicideRules());
+                       BoardHistoryModes(nn_eval->modelPreferPassAliveUnderSuicideRules(),
+                                         nn_eval->modelPreferExcludeTerritoryAdjacentToAtari()));
   MiscNNInputParams params;
   NNResultBuf result;
   // Go through the real server handle. Its fixed physical batch is compiled
@@ -57,7 +58,8 @@ inline nlohmann::json run_metal_nn_benchmark(
 
   Board board(width, height);
   BoardHistory history(board, P_BLACK, Rules::getTrompTaylorish(), 0,
-                       nn_eval->modelPreferPassAliveUnderSuicideRules());
+                       BoardHistoryModes(nn_eval->modelPreferPassAliveUnderSuicideRules(),
+                                         nn_eval->modelPreferExcludeTerritoryAdjacentToAtari()));
   MiscNNInputParams params;
   std::vector<std::unique_ptr<NNResultBuf>> inputs;
   std::vector<std::unique_ptr<NNOutput>> owned_outputs;

@@ -3,8 +3,9 @@
 file(READ "${KATAGO_CPP_DIR}/neuralnet/metalbackend.swift" katago_ios_swift_source)
 file(READ "${KATAGO_CPP_DIR}/command/analysis.cpp" katago_ios_analysis_source)
 if (NOT katago_ios_swift_source MATCHES "MPSGraphModelSession" OR
+    NOT katago_ios_swift_source MATCHES "context.useFP16" OR
     NOT katago_ios_analysis_source MATCHES "run_metal_nn_benchmark")
-  message(FATAL_ERROR "KataGo iOS source needs third_party/katago/ios.patch")
+  message(FATAL_ERROR "KataGo iOS source needs third_party/katago/ios-1.19.0.patch")
 endif ()
 set(katago_ios_triple "arm64-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
 set(CMAKE_Swift_FLAGS "-target ${katago_ios_triple}" CACHE STRING "Swift iOS target" FORCE)
@@ -34,7 +35,7 @@ target_compile_options(KataGoSwift PRIVATE -cxx-interoperability-mode=default)
 # Generate an iOS adapter in the build tree, leaving vendored sources intact.
 file(READ "${KATAGO_CPP_DIR}/neuralnet/metalbackend.cpp" katago_metal_source)
 string(REPLACE "#include <katagocoreml/KataGoConverter.hpp>" "" katago_metal_source "${katago_metal_source}")
-string(REPLACE "katagocoreml::KataGoConverter::wouldBuildFullyFp32(\n    modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks))"
+string(REPLACE "katagocoreml::KataGoConverter::wouldBuildFullyFp32(\n      modelDesc->trunk.trunkNumChannels, trunkHasTransformerBlocks(modelDesc->trunk.blocks))"
     "false" katago_metal_source "${katago_metal_source}")
 string(FIND "${katago_metal_source}" "namespace CoreMLConversion {" conversion_start)
 string(FIND "${katago_metal_source}" "}  // namespace CoreMLConversion" conversion_end)

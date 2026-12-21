@@ -1,0 +1,840 @@
+--- a/cpp/command/analysis.cpp
++++ b/cpp/command/analysis.cpp
+@@ -13,6 +13,10 @@
+ #include "../main.h"
+ 
+ #include "../external/nlohmann_json/json.hpp"
++
++#ifdef GOTEPAD_KATAGO_EMBEDDED
++#include "katago_embedded_benchmark.hpp"
++#endif
+ 
+ using namespace std;
+ using json = nlohmann::json;
+@@ -129,8 +133,26 @@
+ }
+ 
+ int MainCmds::analysis(const vector<string>& args) {
++  return analysisEmbedded(
++    args,
++    [](string& line) { return static_cast<bool>(getline(cin,line)); },
++    [](const string& line) { cout << line << endl; },
++    true
++  );
++}
++
++int MainCmds::analysisEmbedded(
++  const vector<string>& args,
++  const std::function<bool(string&)>& readLine,
++  const std::function<void(const string&)>& writeLine,
++  bool allowProcessExit
++) {
+   Board::initHash();
+   ScoreValue::initTables();
++  struct ScoreValueTablesGuard {
++    ~ScoreValueTablesGuard() { ScoreValue::freeTables(); }
++  } scoreValueTablesGuard;
++
+   Rand seedRand;
+ 
+   ConfigParser cfg;
+@@ -141,6 +163,7 @@
+   bool quitWithoutWaiting;
+ 
+   KataGoCommandLine cmd("Run KataGo parallel JSON-based analysis engine.");
++  cmd.setExceptionHandling(allowProcessExit);
+   try {
+     cmd.addConfigFileArg("","analysis_example.cfg");
+     cmd.addModelFileArg();
+@@ -165,6 +188,9 @@
+   catch (TCLAP::ArgException &e) {
+     cerr << "Error: " << e.error() << " for argument " << e.argId() << endl;
+     return 1;
++  }
++  catch (TCLAP::ExitException &e) {
++    return e.getExitStatus();
+   }
+   cfg.applyAlias("numSearchThreadsPerAnalysisThread", "numSearchThreads");
+ 
+@@ -332,13 +358,13 @@
+   };
+ 
+   ThreadSafeQueue<string*> toWriteQueue;
+-  auto writeLoop = [&toWriteQueue]() {
++  auto writeLoop = [&toWriteQueue,&writeLine]() {
+     while(true) {
+       string* message;
+       bool suc = toWriteQueue.waitPop(message);
+       if(!suc)
+         break;
+-      cout << *message << endl;
++      writeLine(*message);
+       delete message;
+     }
+   };
+@@ -427,7 +453,7 @@
+   }
+ 
+   auto analysisLoop = [
+-    &logger,&toAnalyzeQueue,&reportAnalysis,&reportNoAnalysis,&logSearchInfo,&logSearchTreeOptions,&nnEval,&openRequestsMutex,&openRequests
++    &logger,&toAnalyzeQueue,&reportAnalysis,&reportNoAnalysis,&reportErrorForId,&logSearchInfo,&logSearchTreeOptions,&nnEval,&openRequestsMutex,&openRequests
+   ](AsyncBot* bot, int threadIdx) {
+     while(true) {
+       std::pair<std::pair<int64_t,int64_t>,AnalyzeRequest*> analysisItem;
+@@ -482,6 +508,13 @@
+           bot->genMoveSynchronous(pla, TimeControls(), searchFactor, onSearchBegun);
+         }
+ 
++#ifdef GOTEPAD_IOS_METAL
++        const string searchError = bot->get_search_error();
++        if(!searchError.empty()) {
++          reportErrorForId(request->id,"analysis",searchError);
++        }
++        else {
++#endif
+         if(logSearchInfo) {
+           ostringstream sout;
+           PlayUtils::printGenmoveLog(sout,bot->getSearch(),nnEval,Board::NULL_LOC,NAN,request->perspective,false,logSearchTreeOptions);
+@@ -503,6 +536,9 @@
+               logger.write("Note: Search quitting due to no visits - this is normal and possible when shutting down but a bug under any other situation.");
+           }
+         }
++#ifdef GOTEPAD_IOS_METAL
++        }
++#endif
+       }
+ 
+       //Free up bot resources in case it's a while before we do more search
+@@ -601,7 +637,7 @@
+   auto requestLoop = [&]() {
+     string line;
+     json input;
+-    while(getline(cin,line)) {
++    while(readLine(line)) {
+       line = Global::trim(line);
+       if(line.length() == 0)
+         continue;
+@@ -696,6 +732,72 @@
+             evalCache->clear();
+           pushToWrite(new string(input.dump()));
+         }
++#ifdef GOTEPAD_KATAGO_EMBEDDED
++        else if(action == "query_runtime_stats") {
++          input["nn"] = GotepadKataGo::get_embedded_nn_stats(nnEval);
++          pushToWrite(new string(input.dump()));
++        }
++        else if(action == "prepare_benchmark") {
++          if(input.find("batchSize") == input.end() || !input["batchSize"].is_number_integer()) {
++            reportErrorForId(rbase.id, "batchSize", "prepare_benchmark requires an integer batchSize");
++            continue;
++          }
++          int batchSize = input["batchSize"].get<int>();
++          if(batchSize < 1 || batchSize > nnEval->getMaxBatchSize()) {
++            reportErrorForId(rbase.id, "batchSize", "batchSize is outside the configured NN batch range");
++            continue;
++          }
++          nnEval->setCurrentBatchSize(batchSize);
++#ifdef GOTEPAD_IOS_METAL
++          try {
++            input["backendWarmupSeconds"] = GotepadKataGo::warm_up_metal_search(nnEval);
++          } catch(const std::exception& error) {
++            reportErrorForId(rbase.id, "prepare_benchmark", error.what());
++            continue;
++          }
++#endif
++          nnEval->clearCache();
++          nnEval->clearStats();
++          if(evalCache != nullptr)
++            evalCache->clear();
++          input["nn"] = GotepadKataGo::get_embedded_nn_stats(nnEval);
++          pushToWrite(new string(input.dump()));
++        }
++        else if(action == "benchmark_nn") {
++          if(input.find("batchSize") == input.end() || !input["batchSize"].is_number_integer()) {
++            reportErrorForId(rbase.id, "batchSize", "benchmark_nn requires an integer batchSize");
++            continue;
++          }
++          int batchSize = input["batchSize"].get<int>();
++          int durationMillis = 1500;
++          if(input.find("durationMillis") != input.end() && input["durationMillis"].is_number_integer())
++            durationMillis = input["durationMillis"].get<int>();
++          if(batchSize < 1 || batchSize > nnEval->getMaxBatchSize()) {
++            reportErrorForId(rbase.id, "batchSize", "batchSize is outside the configured NN batch range");
++            continue;
++          }
++          if(durationMillis < 250 || durationMillis > 10000) {
++            reportErrorForId(rbase.id, "durationMillis", "durationMillis must be between 250 and 10000");
++            continue;
++          }
++          try {
++#ifdef GOTEPAD_IOS_METAL
++            input["benchmark"] = GotepadKataGo::run_metal_nn_benchmark(
++              nnEval,batchSize,durationMillis,cfg,&logger
++            );
++#else
++            input["benchmark"] = GotepadKataGo::run_embedded_nn_benchmark(
++              nnEval,batchSize,durationMillis
++            );
++#endif
++            pushToWrite(new string(input.dump()));
++          } catch(const std::exception& error) {
++            reportErrorForId(rbase.id, "benchmark_nn", error.what());
++          } catch(...) {
++            reportErrorForId(rbase.id, "benchmark_nn", "Unknown error during NN benchmark");
++          }
++        }
++#endif
+         else if(action == "terminate") {
+ 
+           bool terminateIdFound = false;
+@@ -837,7 +939,7 @@
+           pushToWrite(new string(input.dump()));
+         }
+         else {
+-          reportErrorForId(rbase.id, "action", "'action' field must be 'query_version' or 'query_models' or 'clear_cache' or 'terminate' or 'terminate_all' or 'set_focus'");
++          reportErrorForId(rbase.id, "action", "'action' field must be 'query_version' or 'query_models' or 'clear_cache' or 'terminate' or 'terminate_all' or 'set_focus' or 'query_runtime_stats' or 'prepare_benchmark' or 'benchmark_nn'");
+         }
+ 
+         continue;
+@@ -1551,7 +1653,6 @@
+   delete nnEval;
+   delete humanEval;
+   NeuralNet::globalCleanup();
+-  ScoreValue::freeTables();
+   logger.write("All cleaned up, quitting");
+   return 0;
+ }
+--- a/cpp/core/global.cpp
++++ b/cpp/core/global.cpp
+@@ -23,13 +23,21 @@
+ void Global::fatalError(const char* s)
+ {
+   cout << "\nFATAL ERROR:\n" << s << endl;
++#ifdef GOTEPAD_KATAGO_EMBEDDED
++  throw StringError(s);
++#else
+   quick_exit(EXIT_FAILURE);
++#endif
+ }
+ 
+ void Global::fatalError(const string& s)
+ {
+   cout << "\nFATAL ERROR:\n" << s << endl;
++#ifdef GOTEPAD_KATAGO_EMBEDDED
++  throw StringError(s);
++#else
+   quick_exit(EXIT_FAILURE);
++#endif
+ }
+ 
+ //STRINGS---------------------------------
+--- a/cpp/main.h
++++ b/cpp/main.h
+@@ -1,7 +1,18 @@
+ #include "core/global.h"
++
++#include <functional>
+ 
+ namespace MainCmds {
+   int analysis(const std::vector<std::string>& args);
++  // Gotepad embedding hook. The regular command-line entry point above keeps
++  // its behavior, while an in-process host can provide a blocking line reader
++  // and a response sink without redirecting the process-wide standard streams.
++  int analysisEmbedded(
++    const std::vector<std::string>& args,
++    const std::function<bool(std::string&)>& readLine,
++    const std::function<void(const std::string&)>& writeLine,
++    bool allowProcessExit = false
++  );
+   int benchmark(const std::vector<std::string>& args);
+   int benchmarknn(const std::vector<std::string>& args);
+   int contribute(const std::vector<std::string>& args);
+--- a/cpp/neuralnet/metalbackend.cpp
++++ b/cpp/neuralnet/metalbackend.cpp
+@@ -10,6 +10,7 @@
+ #include <katagocoreml/KataGoConverter.hpp>
+ #include <ghc/filesystem.hpp>
+ #include <mutex>
++#include <algorithm>
+ #include <chrono>
+ #include <cassert>
+ #include <unistd.h>  // For getpid()
+@@ -1242,7 +1243,10 @@
+     // the first call): an all-zero row has an empty mask, which the mask-weighted pooling divides by.
+     // The MPSGraph path reads its mask from the first spatial input channel, so the separate mask
+     // buffer, which only the CoreML path reads, needs no padding.
+-    const int runBatchSize = gpuHandle->padBatch ? inputBuffers->maxBatchSize : batchSize;
++    // Gotepad changes the physical batch between searches, within the allocated capacity.
++    const int runBatchSize = std::max(batchSize, inputBufs[0]->backendBatchSize);
++    if(runBatchSize > inputBuffers->maxBatchSize)
++      throw StringError("Metal backend: physical batch exceeds input buffer capacity");
+     for(int row = batchSize; row < runBatchSize; row++) {
+       copy(
+         inputBuffers->userInputBuffer, inputBuffers->userInputBuffer + inputBuffers->singleSpatialElts,
+@@ -1254,7 +1258,7 @@
+         inputBuffers->userInputMetaBuffer, inputBuffers->userInputMetaBuffer + inputBuffers->singleInputMetaElts,
+         inputBuffers->userInputMetaBuffer + inputBuffers->singleInputMetaElts * row);
+     }
+-    gpuHandle->mpsGraphOnlyHandle.get().apply(
++    const bool succeeded = gpuHandle->mpsGraphOnlyHandle.get().apply(
+       inputBuffers->userInputBuffer,
+       inputBuffers->userInputGlobalBuffer,
+       inputBuffers->userInputMetaBuffer,
+@@ -1264,6 +1268,8 @@
+       inputBuffers->scoreValuesResults,
+       inputBuffers->ownershipResults,
+       runBatchSize);
++    if(!succeeded)
++      throw StringError("Metal backend: " + std::string(gpuHandle->mpsGraphOnlyHandle.get().getLastErrorMessage()));
+   } else {
+     throw runtime_error("Metal backend: No valid compute handle available");
+   }
+--- a/cpp/neuralnet/metalbackend.swift
++++ b/cpp/neuralnet/metalbackend.swift
+@@ -444,8 +444,34 @@
+ 
+ // MARK: - MPSGraph-based Model for GPU Inference
+ 
++
++// MPSGraph callbacks may run on a framework queue. Preserve their NSError
++// without throwing across Swift/Objective-C/C++ or returning partial results.
++private final class MetalGraphExecutionFailure {
++    private let lock = NSLock()
++    private var value: String?
++    func record(_ error: Error?) {
++        guard let error = error else { return }
++        lock.lock()
++        if value == nil { value = error.localizedDescription }
++        lock.unlock()
++    }
++    func message() -> String? {
++        lock.lock()
++        defer { lock.unlock() }
++        return value
++    }
++}
++
+ /// GPU-based model using MPSGraph for inference
+-public class MPSGraphModelHandle {
++final class MPSGraphModelSession {
++    public private(set) var lastErrorMessage: String = ""
++
++    private func fail(_ message: String) -> Bool {
++        lastErrorMessage = message
++        printError("Metal backend: " + message)
++        return false
++    }
+     let device: MTLDevice
+     let commandQueue: MTLCommandQueue
+     let graph: MPSGraph
+@@ -626,13 +652,14 @@
+         scoreValue: UnsafeMutablePointer<Float32>,
+         ownership: UnsafeMutablePointer<Float32>,
+         batchSize: Int
+-    ) {
++    ) -> Bool {
+       // Drain the per-call MPS objects (command buffer, the MPSNDArray / MPSGraphTensorData input
+       // feeds, and the encode result tensors) on every invocation. Without this pool they are
+       // autoreleased onto the long-lived NN-eval server thread, which never exits during a
+       // multi-game run (e.g. tunehuman), so they accumulate unboundedly — ~1 GB leaked per game.
+       // Mirrors the per-inference autoreleasepool in the CoreML apply() above.
+-      autoreleasepool {
++      return autoreleasepool {
++        lastErrorMessage = ""
+         let channelAxis = InputShape.getChannelAxis()
+         let numInputChannelsNS = input.shape[channelAxis]
+         let numInputGlobalChannelsNS = inputGlobal.shape[channelAxis]
+@@ -649,7 +676,7 @@
+         ]
+ 
+         guard let mtlCommandBuffer = commandQueue.makeCommandBuffer() else {
+-            fatalError("Metal backend: Failed to create command buffer")
++            return fail("Failed to create command buffer for batch \(batchSize)")
+         }
+         let commandBuffer = MPSCommandBuffer(commandBuffer: mtlCommandBuffer)
+ 
+@@ -700,6 +727,9 @@
+             mask.tensor: MPSGraphTensorData(maskArray),
+         ]
+ 
++        let failure = MetalGraphExecutionFailure()
++        executionDescriptor.scheduledHandler = { _, error in failure.record(error) }
++        executionDescriptor.completionHandler = { _, error in failure.record(error) }
+         let fetch = graph.encode(
+             to: commandBuffer,
+             feeds: feeds,
+@@ -707,28 +737,99 @@
+             targetOperations: nil,
+             executionDescriptor: executionDescriptor)
+ 
++        if let error = failure.message() {
++            return fail("Batch \(batchSize): \(error)")
++        }
+         commandBuffer.commit()
+         commandBuffer.waitUntilCompleted()
+ 
+         if let error = commandBuffer.error {
+-            fatalError("Metal backend: GPU error: \(error)")
+-        }
+-
+-        // Copy results into output buffers. Fail loud if any expected output
+-        // tensor is missing from the graph result: a silent skip would leave
+-        // the caller's buffer uninitialized and search would consume garbage.
+-        func readOrDie(_ tensor: MPSGraphTensor, _ dest: UnsafeMutableRawPointer, _ name: String) {
+-            guard let result = fetch[tensor] else {
+-                fatalError("Metal backend: MPSGraph fetch missing expected output tensor: \(name)")
++            return fail("Batch \(batchSize) GPU error: \(error)")
++        }
++
++        if let error = failure.message() {
++            return fail("Batch \(batchSize): \(error)")
++        }
++        // Validate the entire result before writing any caller-owned output.
++        for tensor in targetTensors {
++            if fetch[tensor] == nil {
++                return fail("Batch \(batchSize): MPSGraph output tensor is missing")
+             }
+-            result.mpsndarray().readBytes(dest)
+-        }
+-        readOrDie(policyHead.policyTensor, policy, "policy")
+-        readOrDie(policyHead.policyPassTensor, policyPass, "policyPass")
+-        readOrDie(valueHead.valueTensor, value, "value")
+-        readOrDie(valueHead.scoreValueTensor, scoreValue, "scoreValue")
+-        readOrDie(valueHead.ownershipTensor, ownership, "ownership")
++        }
++        fetch[policyHead.policyTensor]!.mpsndarray().readBytes(policy)
++        fetch[policyHead.policyPassTensor]!.mpsndarray().readBytes(policyPass)
++        fetch[valueHead.valueTensor]!.mpsndarray().readBytes(value)
++        fetch[valueHead.scoreValueTensor]!.mpsndarray().readBytes(scoreValue)
++        fetch[valueHead.ownershipTensor]!.mpsndarray().readBytes(ownership)
++        return true
+       }
++    }
++}
++
++/// Keep a single fixed-shape graph. MPSGraph retains GPU heaps for every
++/// specialization; release them before changing the physical batch size.
++public final class MPSGraphModelHandle {
++    private let modelDesc: SWModelDesc
++    private let nnXLen: Int32
++    private let nnYLen: Int32
++    private let optimizeIdentityMask: Bool
++    private let useFP16: Bool
++    private var session: MPSGraphModelSession?
++    private var sessionBatchSize: Int = 0
++    public private(set) var lastErrorMessage: String = ""
++
++    public init?(modelDesc: SWModelDesc, nnXLen: Int32, nnYLen: Int32,
++                 optimizeIdentityMask: Bool = false, useFP16: Bool = false) {
++        guard MTLCreateSystemDefaultDevice() != nil else { return nil }
++        self.modelDesc = modelDesc
++        self.nnXLen = nnXLen
++        self.nnYLen = nnYLen
++        self.optimizeIdentityMask = optimizeIdentityMask
++        self.useFP16 = useFP16
++    }
++
++    public func apply(
++        input: UnsafeMutablePointer<Float32>,
++        inputGlobal: UnsafeMutablePointer<Float32>,
++        inputMeta: UnsafeMutablePointer<Float32>,
++        policy: UnsafeMutablePointer<Float32>,
++        policyPass: UnsafeMutablePointer<Float32>,
++        value: UnsafeMutablePointer<Float32>,
++        scoreValue: UnsafeMutablePointer<Float32>,
++        ownership: UnsafeMutablePointer<Float32>,
++        batchSize: Int
++    ) -> Bool {
++        return autoreleasepool {
++            lastErrorMessage = ""
++            if sessionBatchSize != batchSize {
++                // Drain the previous graph and its autoreleased heaps before
++                // creating the replacement, avoiding a transient allocation peak.
++                autoreleasepool { self.session = nil }
++                sessionBatchSize = batchSize
++            }
++            if self.session == nil {
++                let created = autoreleasepool {
++                    MPSGraphModelSession(modelDesc: modelDesc, nnXLen: nnXLen,
++                        nnYLen: nnYLen, optimizeIdentityMask: optimizeIdentityMask, useFP16: useFP16)
++                }
++                guard let created = created else {
++                    lastErrorMessage = "Failed to create graph for batch \(batchSize)"
++                    return false
++                }
++                self.session = created
++            }
++            let session = self.session!
++            let succeeded = session.apply(input: input, inputGlobal: inputGlobal,
++                inputMeta: inputMeta, policy: policy, policyPass: policyPass,
++                value: value, scoreValue: scoreValue, ownership: ownership,
++                batchSize: batchSize)
++            if !succeeded {
++                lastErrorMessage = session.lastErrorMessage
++                self.session = nil
++                sessionBatchSize = 0
++            }
++            return succeeded
++        }
+     }
+ }
+ 
+@@ -739,6 +840,7 @@
+     requireExactNNLen: Bool,
+     context: MetalComputeContext
+ ) -> MPSGraphModelHandle? {
++    return autoreleasepool {
+     guard let mpsGraphHandle = MPSGraphModelHandle(
+         modelDesc: modelDesc,
+         nnXLen: context.nnXLen,
+@@ -752,4 +854,5 @@
+ 
+     printError("Metal backend \(serverThreadIdx): Initialized MPSGraph GPU-only mode")
+     return mpsGraphHandle
+-}
++    }
++}
+--- a/cpp/neuralnet/nneval.cpp
++++ b/cpp/neuralnet/nneval.cpp
+@@ -460,6 +460,8 @@
+     nnEval->serve(rand,gpuIdxForThisThread,serverThreadIdx);
+   }
+   catch(const std::exception& e) {
++    if(nnEval->reportServerThreadStartupFailure(serverThreadIdx,std::current_exception()))
++      return;
+     Logger* logger = nnEval->getLogger();
+     if(logger != NULL)
+       logger->write(string("ERROR: NN server thread failed: ") + e.what());
+@@ -467,6 +469,8 @@
+     throw;
+   }
+   catch(...) {
++    if(nnEval->reportServerThreadStartupFailure(serverThreadIdx,std::current_exception()))
++      return;
+     Logger* logger = nnEval->getLogger();
+     if(logger != NULL)
+       logger->write("ERROR: NN server thread failed with an exception that is not a std::exception");
+@@ -494,7 +498,12 @@
+ 
+   {
+     lock_guard<std::mutex> lock(bufferMutex);
+-    serverThreadsIsUsingFP16.resize(numThreads,0);
++    serverThreadsIsUsingFP16.assign(numThreads,-1);
++    serverThreadStartupException = nullptr;
++#ifdef GOTEPAD_IOS_METAL
++    server_thread_runtime_exception_ = nullptr;
++    server_thread_runtime_failed_.store(false,std::memory_order_release);
++#endif
+   }
+ 
+   queryQueue.unsetReadOnly();
+@@ -517,6 +526,39 @@
+   unique_lock<std::mutex> lock(bufferMutex);
+   while(numServerThreadsStartingUp > 0)
+     mainThreadWaitingForSpawn.wait(lock);
++  std::exception_ptr startupException = serverThreadStartupException;
++  lock.unlock();
++
++  if(startupException != nullptr) {
++    queryQueue.setReadOnly();
++    waitingForFinish.notify_all();
++    for(size_t i = 0; i<serverThreads.size(); i++)
++      serverThreads[i]->join();
++    for(size_t i = 0; i<serverThreads.size(); i++)
++      delete serverThreads[i];
++    serverThreads.clear();
++    serverThreadsIsUsingFP16.clear();
++    queryQueue.unsetReadOnly();
++    std::rethrow_exception(startupException);
++  }
++}
++
++bool NNEvaluator::reportServerThreadStartupFailure(
++  int serverThreadIdx,
++  std::exception_ptr error
++) {
++  lock_guard<std::mutex> lock(bufferMutex);
++  if(serverThreadIdx < 0 || serverThreadIdx >= (int)serverThreadsIsUsingFP16.size() ||
++     serverThreadsIsUsingFP16[serverThreadIdx] != -1)
++    return false;
++
++  serverThreadsIsUsingFP16[serverThreadIdx] = 0;
++  if(serverThreadStartupException == nullptr)
++    serverThreadStartupException = error;
++  numServerThreadsStartingUp--;
++  if(numServerThreadsStartingUp <= 0)
++    mainThreadWaitingForSpawn.notify_all();
++  return true;
+ }
+ 
+ void NNEvaluator::killServerThreads() {
+@@ -919,6 +961,12 @@
+ 
+     int numRows = (int)resultBufs.size();
+     testAssert(numRows > 0);
++#ifdef GOTEPAD_IOS_METAL
++    // The batch setting can change while waitPopUpToN is asleep between searches.
++    const int physicalBatchSize = std::max(numRows, getMaxRowsToSendPerBatch());
++    for(NNResultBuf* resultBuf : resultBufs)
++      resultBuf->backendBatchSize = physicalBatchSize;
++#endif
+ 
+     bool doRandomize = currentDoRandomize.load(std::memory_order_acquire);
+     int defaultSymmetry = currentDefaultSymmetry.load(std::memory_order_acquire);
+@@ -1016,7 +1064,36 @@
+         }
+       }
+ 
++#ifdef GOTEPAD_IOS_METAL
++      std::exception_ptr batchError;
++      try {
++        if(server_thread_runtime_failed_.load(std::memory_order_acquire)) {
++          std::lock_guard<std::mutex> guard(bufferMutex);
++          std::rethrow_exception(server_thread_runtime_exception_);
++        }
++        NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
++      }
++      catch(...) {
++        batchError = std::current_exception();
++        {
++          std::lock_guard<std::mutex> guard(bufferMutex);
++          server_thread_runtime_exception_ = batchError;
++          server_thread_runtime_failed_.store(true,std::memory_order_release);
++        }
++        for(NNOutput* output : outputBuf)
++          delete output;
++        outputBuf.clear();
++        for(NNResultBuf* resultBuf : resultBufs) {
++          std::lock_guard<std::mutex> resultGuard(resultBuf->resultMutex);
++          resultBuf->backendException = batchError;
++          resultBuf->hasResult = true;
++          resultBuf->clientWaitingForResult.notify_all();
++        }
++      }
++      if(!batchError) {
++#else
+       NeuralNet::getOutput(gpuHandle, buf.inputBuffers, numRows, resultBufs.data(), outputBuf);
++#endif
+       testAssert(outputBuf.size() == numRows);
+ 
+       m_numRowsProcessed.fetch_add(numRows, std::memory_order_relaxed);
+@@ -1036,6 +1113,9 @@
+         resultBuf->clientWaitingForResult.notify_all();
+         resultLock.unlock();
+       }
++#ifdef GOTEPAD_IOS_METAL
++      }
++#endif
+     }
+ 
+     // Lock and update stats before looping again
+@@ -1060,6 +1140,21 @@
+     );
+   }
+ }
++
++#ifdef GOTEPAD_IOS_METAL
++string NNEvaluator::get_server_thread_runtime_error() {
++  if(!server_thread_runtime_failed_.load(std::memory_order_acquire))
++    return "";
++  std::exception_ptr error;
++  {
++    std::lock_guard<std::mutex> guard(bufferMutex);
++    error = server_thread_runtime_exception_;
++  }
++  try { std::rethrow_exception(error); }
++  catch(const std::exception& exception) { return exception.what(); }
++  catch(...) { return "Unknown Metal backend failure"; }
++}
++#endif
+ 
+ void NNEvaluator::waitForNextNNEvalIfAny() {
+   unique_lock<std::mutex> lock(bufferMutex);
+@@ -1180,6 +1275,11 @@
+ ) {
+   testAssert(!isKilled);
+   buf.hasResult = false;
++#ifdef GOTEPAD_IOS_METAL
++  buf.backendException = nullptr;
++  if(server_thread_runtime_failed_.load(std::memory_order_acquire))
++    throw StringError(get_server_thread_runtime_error());
++#endif
+ 
+   if(board.x_size > nnXLen || board.y_size > nnYLen)
+     throw StringError("NNEvaluator was configured with nnXLen = " + Global::intToString(nnXLen) +
+@@ -1244,6 +1344,10 @@
+   while(!buf.hasResult)
+     buf.clientWaitingForResult.wait(resultLock);
+   resultLock.unlock();
++#ifdef GOTEPAD_IOS_METAL
++  if(buf.backendException)
++    std::rethrow_exception(buf.backendException);
++#endif
+ 
+   // Perform postprocessing on the result - turn the nn output into probabilities
+   // As a hack though, if the only thing we were missing was the ownermap, just grab the old policy and values
+--- a/cpp/neuralnet/nneval.h
++++ b/cpp/neuralnet/nneval.h
+@@ -2,6 +2,7 @@
+ #define NEURALNET_NNEVAL_H_
+ 
+ #include <memory>
++#include <exception>
+ 
+ #include "../core/global.h"
+ #include "../core/commontypes.h"
+@@ -64,6 +65,11 @@
+   std::condition_variable clientWaitingForResult;
+   std::mutex resultMutex;
+   bool hasResult;
++#ifdef GOTEPAD_IOS_METAL
++  // Physical batch requested by the server; direct backend callers use their row count.
++  int backendBatchSize = 0;
++  std::exception_ptr backendException;
++#endif
+   bool includeOwnerMap;
+   int boardXSizeForServer;
+   int boardYSizeForServer;
+@@ -158,6 +164,9 @@
+   // benchmark does.
+   int getMaxRowsToSendPerBatch() const;
+   void setMaxRowsToSendPerBatch(int maxRows);
++  // Gotepad uses this cap as the physical Metal graph batch size too.
++  int getCurrentBatchSize() const { return getMaxRowsToSendPerBatch(); }
++  void setCurrentBatchSize(int size) { setMaxRowsToSendPerBatch(size); }
+   bool requiresSGFMetadata() const;
+ 
+   int getNumGpus() const;
+@@ -240,9 +249,18 @@
+   // This function itself is not threadsafe.
+   void spawnServerThreads();
+ 
++  // Returns true when an exception happened before the server thread finished
++  // initialization. Embedded hosts use this to turn model/buffer initialization
++  // failures into a normal startup error instead of std::terminate.
++  bool reportServerThreadStartupFailure(int serverThreadIdx,
++                                        std::exception_ptr error);
++
+   // Kill spawned server threads and join and free them. This function is not threadsafe, and along with spawnServerThreads
+   // should have calls to it and spawnServerThreads singlethreaded.
+   void killServerThreads();
++#ifdef GOTEPAD_IOS_METAL
++  std::string get_server_thread_runtime_error();
++#endif
+ 
+   // Set the number of threads and what gpus they use. Only call this if threads are not spawned yet, or have been killed.
+   void setNumThreads(const std::vector<int>& gpuIdxByServerThr);
+@@ -333,6 +351,11 @@
+ 
+   bool isKilled; // Flag used for killing server threads
+   int numServerThreadsStartingUp; // Counter for waiting until server threads are spawned
++  std::exception_ptr serverThreadStartupException;
++#ifdef GOTEPAD_IOS_METAL
++  std::exception_ptr server_thread_runtime_exception_;
++  std::atomic<bool> server_thread_runtime_failed_{false};
++#endif
+   std::condition_variable mainThreadWaitingForSpawn; // Condvar for waiting until server threads are spawned
+ 
+   std::vector<int> serverThreadsIsUsingFP16;
+--- a/cpp/search/asyncbot.cpp
++++ b/cpp/search/asyncbot.cpp
+@@ -397,6 +397,13 @@
+   while(isRunning)
+     userWaitingForStop.wait(lock);
+ }
++
++#ifdef GOTEPAD_IOS_METAL
++string AsyncBot::get_search_error() {
++  std::lock_guard<std::mutex> guard(controlMutex);
++  return last_search_error_;
++}
++#endif
+ 
+ void AsyncBot::internalSearchThreadLoop() {
+   std::unique_lock<std::mutex> lock(controlMutex);
+@@ -499,8 +506,19 @@
+       return shouldStopNow.load(std::memory_order_acquire);
+     };
+ 
++#ifdef GOTEPAD_IOS_METAL
++    string searchError;
++    Loc moveLoc = Board::NULL_LOC;
++    try {
++      search->runWholeSearch(&searchBegun,&shouldStopEarly,pondering,tc,searchFactor);
++      moveLoc = search->getChosenMoveLoc();
++    }
++    catch(const std::exception& error) { searchError = error.what(); }
++    catch(...) { searchError = "Unknown search failure"; }
++#else
+     search->runWholeSearch(&searchBegun,&shouldStopEarly,pondering,tc,searchFactor);
+     Loc moveLoc = search->getChosenMoveLoc();
++#endif
+ 
+     if(usingCallbackLoop) {
+       lock.lock();
+@@ -512,6 +530,9 @@
+     }
+ 
+     lock.lock();
++#ifdef GOTEPAD_IOS_METAL
++    last_search_error_ = searchError;
++#endif
+     //Call queuedOnMove under the lock just in case
+     if(queuedOnMove)
+       queuedOnMove(moveLoc,queuedSearchId,search);
+--- a/cpp/search/asyncbot.h
++++ b/cpp/search/asyncbot.h
+@@ -137,6 +137,9 @@
+ 
+   //Wait for the ongoing search to end, if any search is running.
+   void waitForSearchToEnd();
++#ifdef GOTEPAD_IOS_METAL
++  std::string get_search_error();
++#endif
+ 
+   //Signal an ongoing genMove or ponder to stop as soon as possible, and wait for the stop to happen.
+   //Safe to call even if nothing is running.
+@@ -149,6 +152,9 @@
+ 
+ 
+  private:
++#ifdef GOTEPAD_IOS_METAL
++  std::string last_search_error_;
++#endif
+   Search* search;
+ 
+   std::mutex controlMutex;
+--- a/cpp/search/searchmultithreadhelpers.cpp
++++ b/cpp/search/searchmultithreadhelpers.cpp
+@@ -75,6 +75,20 @@
+ }
+ 
+ void Search::performTaskWithThreads(std::function<void(int)>* task, int capThreads) {
++#ifdef GOTEPAD_IOS_METAL
++  // Exceptions must leave through the joining thread, never a std::thread entry.
++  std::exception_ptr taskError;
++  std::mutex taskErrorMutex;
++  auto* originalTask = task;
++  std::function<void(int)> guardedTask = [&](int threadIdx) {
++    try { (*originalTask)(threadIdx); }
++    catch(...) {
++      std::lock_guard<std::mutex> guard(taskErrorMutex);
++      if(!taskError) taskError = std::current_exception();
++    }
++  };
++  task = &guardedTask;
++#endif
+   spawnThreadsIfNeeded();
+   int numAdditionalThreadsToUse = std::min(capThreads-1, numAdditionalThreadsToUseForTasks());
+   if(numAdditionalThreadsToUse <= 0) {
+@@ -88,6 +102,10 @@
+     (*task)(0);
+     threadTasksRemaining->waitUntilZero();
+   }
++#ifdef GOTEPAD_IOS_METAL
++  if(taskError)
++    std::rethrow_exception(taskError);
++#endif
+ }
+ 
+ 

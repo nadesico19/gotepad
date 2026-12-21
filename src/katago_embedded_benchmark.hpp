@@ -68,6 +68,7 @@ inline nlohmann::json get_embedded_nn_stats(NNEvaluator* nn_eval) {
   return stats;
 }
 
+#ifndef GOTEPAD_IOS_METAL
 inline nlohmann::json run_embedded_nn_benchmark(
     NNEvaluator* nn_eval, int batch_size, int duration_millis) {
   if (nn_eval->requiresSGFMetadata()) {
@@ -174,6 +175,8 @@ inline nlohmann::json run_embedded_nn_benchmark(
     throw;
   }
 }
+
+#endif
 
 }  // namespace GotepadKataGo
 
