@@ -1,3 +1,11 @@
+# iOS 0.1.26
+
+- KataGo引擎升级至1.19.0，大幅提升Transformer模型的执行效率。
+
+Translation：
+
+- Upgraded KataGo to 1.19.0, significantly speeding up inference for Transformer models.
+
 # 0.1.25
 
 - 支持鼠标悬停在候选点时自动播放AI变化图。
